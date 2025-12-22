@@ -1,0 +1,273 @@
+esphome:
+  name: p4-waveshare-display
+  friendly_name: P4 Waveshare Display
+
+esp32:
+  board: esp32-p4-evboard
+  flash_size: 32MB
+  framework:
+    type: esp-idf
+    advanced:
+      enable_idf_experimental_features: true
+
+psram:
+  mode: hex
+  speed: 200MHz
+
+esp32_hosted:
+  variant: esp32c6
+  active_high: true
+  clk_pin: GPIO18
+  cmd_pin: GPIO19
+  d0_pin: GPIO14
+  d1_pin: GPIO15
+  d2_pin: GPIO16
+  d3_pin: GPIO17
+  reset_pin: GPIO54
+  slot: 1
+
+i2c:
+  - id: bsp_bus
+    sda: GPIO7
+    scl: GPIO8
+
+spi:
+  id: spi_bus
+  clk_pin: GPIO43
+  mosi_pin: GPIO44
+  miso_pin: GPIO39
+
+esp_ldo:
+  - voltage: 2.5V
+    channel: 3
+
+display:
+  - platform: mipi_dsi
+    dimensions:
+      width: 1024
+      height: 600
+    hsync_pulse_width: 40
+    hsync_front_porch: 40
+    hsync_back_porch: 140
+    vsync_pulse_width: 4
+    vsync_front_porch: 16
+    vsync_back_porch: 16
+    id: my_display
+    model: WAVESHARE-P4-NANO-10.1
+    reset_pin: GPIO33
+    init_sequence:
+      - [0xB2, 0x10]
+      - [0x80, 0x8B]
+      - [0x81, 0x78]
+      - [0x82, 0x84]
+      - [0x83, 0x88]
+      - [0x84, 0xA8]
+      - [0x85, 0xE3]
+      - [0x86, 0x88]
+      - [0x11]
+      - delay 120ms
+
+touchscreen:
+  - platform: gt911
+    id: my_touchscreen
+
+output:
+  - platform: ledc
+    pin: GPIO32
+    id: backlight_pwm
+    frequency: 1000Hz
+    inverted: true
+  - platform: gpio
+    pin: GPIO53
+    id: power_amp_enable 
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    name: "Display Backlight"
+    id: backlight
+    restore_mode: ALWAYS_OFF
+    default_transition_length: 250ms
+
+switch:
+  - platform: output
+    output: power_amp_enable
+    name: "Speaker Amplifier"
+    id: speaker_amp
+    restore_mode: ALWAYS_OFF
+
+# Enable logging
+logger:
+  hardware_uart: UART0
+  level: VERBOSE
+  logs:
+    voice_assistant: VERBOSE
+    es8311: DEBUG
+    es7210: DEBUG
+    i2c.idf: DEBUG
+
+# Enable Home Assistant API
+api:
+  encryption:
+    key: "/iDjroMCGC6B95RkuOE4TbA3kataj1kbb4H5qYWi7XI="
+  on_client_connected:
+    - delay: 2s
+    - script.execute: start_listening
+  on_client_disconnected:
+    - script.execute: start_replying
+
+ota:
+  - platform: esphome
+    password: "d1a42ed2e361dbb5140b26e96af74149"
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+  # Enable fallback hotspot (captive portal) in case wifi connection fails
+  ap:
+    ssid: "P4-Waveshare-Display"
+    password: "osu2fS1HBBjE"
+
+captive_portal:
+
+button:
+  - platform: template
+    name: "Start Voice Assistant"
+    on_press:
+      - voice_assistant.start:
+    
+lvgl:
+  byte_order: little_endian
+  color_depth: 16
+  displays:
+    - my_display
+  touchscreens:
+    - my_touchscreen
+  theme:
+    obj:
+      bg_color: 0x000000
+      text_color: 0xFFFFFF
+  pages:
+    - id: main_page
+      bg_color: 0x000000     
+      widgets:
+        - label:
+            align: CENTER
+            text: 'Home Assistant is listening...'
+            text_color: 0xFFFFFF
+
+i2s_audio:
+  - id: i2s_audio_device
+    i2s_lrclk_pin: GPIO10
+    i2s_bclk_pin: GPIO12
+    i2s_mclk_pin: GPIO13
+
+audio_dac:
+  - platform: es8311
+    id: dac
+    i2c_id: bsp_bus
+    address: 0x18
+    use_microphone: true
+
+audio_adc:
+  - platform: es7210
+    id: adc
+    i2c_id: bsp_bus
+    address: 0x40
+
+microphone:
+  - platform: i2s_audio
+    id: i2s_mics
+    i2s_din_pin: GPIO11
+    adc_type: external
+    channel: stereo
+    sample_rate: 16000
+    correct_dc_offset: true    
+
+speaker:
+  - platform: i2s_audio
+    id: audio_speaker
+    i2s_dout_pin: GPIO9
+    i2s_audio_id: i2s_audio_device
+    dac_type: external
+    channel: mono
+    audio_dac: dac
+
+media_player:
+  - platform: speaker
+    task_stack_in_psram: true
+    buffer_size: 4000000
+    id: media_player_speaker
+    name: "Waveshare Display Speaker"
+    announcement_pipeline:
+      speaker: audio_speaker
+      num_channels: 1
+    on_idle:
+      - logger.log: "Media Player on_idle triggered"
+      - script.execute: start_listening
+    on_announcement:
+      - if:
+          condition:
+            - microphone.is_capturing:
+          then:
+            - script.execute: start_replying
+
+micro_wake_word:
+  id: mww
+  microphone:
+    microphone: i2s_mics
+    channels: 0
+    gain_factor: 4
+  vad:
+  models:
+    - model: okay_nabu
+      id: okay_nabu_model
+    - model: hey_mycroft
+      id: hey_mycroft_model
+  on_wake_word_detected:
+    then:
+      - voice_assistant.start:
+          wake_word: !lambda return wake_word;
+
+script:
+  - id: disable_backlight
+    then:
+      - logger.log: "Disabling Backlight"
+      - light.turn_off: backlight
+
+  - id: start_listening
+    then:
+      - logger.log: "Executing start_listening script"
+      - micro_wake_word.start:
+      - switch.turn_off: speaker_amp
+      - script.execute: disable_backlight
+
+  - id: start_replying
+    then:
+      - logger.log: "Executing start_replying script"
+      - micro_wake_word.stop:
+      - switch.turn_on: speaker_amp
+
+voice_assistant:
+  id: va
+  microphone: i2s_mics
+  media_player: media_player_speaker
+  micro_wake_word: mww
+  noise_suppression_level: 2
+  auto_gain: 31dBFS
+  volume_multiplier: 2.0
+  on_listening:
+    - script.execute: start_replying
+    - light.turn_on:
+        id: backlight
+        brightness: 50%
+  on_tts_start:
+    - switch.turn_on: speaker_amp
+  on_idle:
+    - logger.log: "Voice assistant on_idle triggered"
+    - script.execute: start_listening
+  on_error:
+    - logger.log: "Voice assistant on_error triggered"
+    - script.execute: start_listening
+
